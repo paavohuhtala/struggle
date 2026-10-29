@@ -441,11 +441,14 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64 + Clone + Send + Sync> Strug
 
         let scores = self.score_moves(ctx, board, moves);
 
+        let best_score = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+
+        // Break ties randomly
         moves
             .iter()
             .zip(scores)
-            // Add a bit of random noise to break ties
-            .max_by_key(|(_, score)| OrderedFloat(score + rng.gen::<f64>()))
+            .filter(|(_, score)| *score == best_score)
+            .choose(rng)
             .unwrap()
             .0
     }
