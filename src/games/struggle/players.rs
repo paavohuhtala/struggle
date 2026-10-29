@@ -231,10 +231,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
         minimizing_player: PlayerColor,
         max_depth: u8,
         depth: u8,
-        // Alpha: minimum guaranteed score for the maximizing player
-        alpha: f64,
-        // Beta: maximum guaranteed score for the minimizing player
-        beta: f64,
         rng: &mut SmallRng,
     ) -> f64 {
         let hash = get_board_hash(board, current_player);
@@ -259,15 +255,9 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
 
         let mut expected_value = 0.0;
 
+        // The value of this node is the average over all dice rolls of the best move
+        // (for the current player) given that roll.
         for dice_roll in 1..=6 {
-            let mut alpha = alpha;
-            let mut beta = beta;
-
-            let multiplier = match dice_roll {
-                6 => 1.0 / 6.0,
-                _ => 1.0,
-            };
-
             let score = if current_player == maximizing_player {
                 let mut moves: arrayvec::ArrayVec<StruggleMove, 4> =
                     board.get_moves(dice_roll, maximizing_player, minimizing_player);
@@ -296,8 +286,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                                 minimizing_player,
                                 max_depth,
                                 depth + 1,
-                                alpha,
-                                beta,
                                 rng,
                             ),
                             false,
@@ -309,15 +297,9 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                     }
 
                     max_score = max_score.max(score);
-                    alpha = alpha.max(score);
 
                     // The maximizing can guarantee a win with this move, no need to look further
                     if guaranteed_win {
-                        break;
-                    }
-
-                    // Alpha-beta pruning: minimizing player will never allow this move
-                    if max_score >= beta {
                         break;
                     }
                 }
@@ -356,8 +338,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                                 minimizing_player,
                                 max_depth,
                                 depth + 1,
-                                alpha,
-                                beta,
                                 rng,
                             ),
                             false,
@@ -365,15 +345,9 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                     };
 
                     min_score = min_score.min(score);
-                    beta = beta.min(score);
 
                     // The minimizing player can guarantee a loss with this move, no need to look further
                     if guaranteed_loss {
-                        break;
-                    }
-
-                    // Alpha-beta pruning: maximizing player will never allow this move
-                    if min_score <= alpha {
                         break;
                     }
                 }
@@ -381,7 +355,9 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                 min_score
             };
 
-            expected_value += score * multiplier;
+            // Each roll is equally likely. The extra turn from rolling a 6 is handled by
+            // the recursion, which gives the next turn to the same player.
+            expected_value += score;
         }
 
         expected_value /= 6.0;
@@ -430,8 +406,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64 + Clone + Send + Sync> Strug
                     ctx.other_player,
                     self.max_depth,
                     0,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
                     rng,
                 );
 
