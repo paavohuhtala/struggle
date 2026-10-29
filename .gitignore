@@ -3,3 +3,4 @@ results.csv
 .~lock.*
 *.svg
 out
+/perf

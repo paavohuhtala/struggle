@@ -1,6 +1,3 @@
-use dashmap::DashMap;
-use rustc_hash::FxBuildHasher;
-
 use super::{
     board::{Board, PiecePosition},
     PlayerColor,
@@ -9,48 +6,6 @@ use super::{
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BoardHash(u64);
-
-#[derive(Debug, Clone, Default)]
-struct TranspositionTableEntry {
-    pub value: f32,
-    pub depth: u8,
-}
-
-#[derive(Default)]
-pub struct TranspositionTable {
-    table: DashMap<BoardHash, TranspositionTableEntry, FxBuildHasher>,
-}
-
-impl TranspositionTable {
-    pub fn new() -> Self {
-        Self {
-            table: DashMap::default(),
-        }
-    }
-
-    pub fn get(&self, board_hash: BoardHash, depth: u8) -> Option<f32> {
-        self.table
-            .get(&board_hash)
-            .filter(|entry| {
-                // Only return the value if the depth is greater or equal to the depth of the entry
-                entry.depth >= depth
-            })
-            .map(|entry| entry.value)
-    }
-
-    pub fn insert_if_better(&self, board_hash: BoardHash, value: f32, depth: u8) {
-        self.table
-            .entry(board_hash)
-            .and_modify(|entry| {
-                // If the new depth is greater than the current depth, update the entry
-                if depth > entry.depth {
-                    entry.value = value;
-                    entry.depth = depth;
-                }
-            })
-            .or_insert_with(|| TranspositionTableEntry { value, depth });
-    }
-}
 
 // We can pack the board state into a single 64-bit integer
 // There are 28 board slots, 4 goal slots, and 2 players with 4 pieces each

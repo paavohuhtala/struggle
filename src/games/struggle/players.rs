@@ -1,14 +1,19 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::LazyLock,
+};
 
 use ::rand::{prelude::*, rngs::SmallRng};
+use arrayvec::ArrayVec;
 use itertools::Itertools;
 use ordered_float::OrderedFloat;
+use rustc_hash::FxHashMap;
 
 use crate::game::NamedPlayer;
 
 use super::{
     board::{Board, PiecePosition, StruggleMove},
-    transposition_table::{get_board_hash, TranspositionTable},
+    transposition_table::{get_board_hash, BoardHash},
     PlayerColor,
 };
 
@@ -202,13 +207,14 @@ where
 
     pub evaluations: u64,
 
-    cache: Arc<TranspositionTable>,
+    /// Scores of positions already searched during the current decision,
+    /// keyed by position, player to move and depth.
+    cache: FxHashMap<(BoardHash, PlayerColor, u8), f64>,
 }
 
 const INFO_LOGGING: bool = false;
 const VERBOSE_LOGGING: bool = false;
-const USE_TRANSPOSITION_TABLE: bool = false;
-const USE_TRANSPOSITION_TABLE_FOR_NON_LEAFS: bool = false;
+const USE_TRANSPOSITION_TABLE: bool = true;
 
 const WIN_SCORE: f64 = 1e10;
 
@@ -231,37 +237,47 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
         minimizing_player: PlayerColor,
         max_depth: u8,
         depth: u8,
-        rng: &mut SmallRng,
     ) -> f64 {
-        let hash = get_board_hash(board, current_player);
+        if depth == max_depth {
+            self.evaluations += 1;
+            // Leaves are not cached, because evaluating the heuristic is about as fast as a lookup
+            return (self.heuristic)(board, maximizing_player, minimizing_player);
+        }
+
+        let key = (get_board_hash(board, current_player), current_player, depth);
 
         if USE_TRANSPOSITION_TABLE {
-            if let Some(value) = self.cache.get(hash, depth) {
-                return value as f64;
+            if let Some(&value) = self.cache.get(&key) {
+                return value;
             }
         }
 
         self.evaluations += 1;
 
-        if depth == max_depth {
-            let value = (self.heuristic)(board, maximizing_player, minimizing_player);
-
-            if USE_TRANSPOSITION_TABLE {
-                self.cache.insert_if_better(hash, value as f32, depth);
-            }
-
-            return value;
-        }
-
         let mut expected_value = 0.0;
+
+        // Rolls 1-5 which force a skip all lead to the same position, so it's evaluated only once
+        let mut skip_score = None;
 
         // The value of this node is the average over all dice rolls of the best move
         // (for the current player) given that roll.
         for dice_roll in 1..=6 {
+            let moves = if current_player == maximizing_player {
+                board.get_moves(dice_roll, maximizing_player, minimizing_player)
+            } else {
+                board.get_moves(dice_roll, minimizing_player, maximizing_player)
+            };
+
+            let is_skip = dice_roll != 6 && moves[0] == StruggleMove::SkipTurn;
+
+            if is_skip {
+                if let Some(score) = skip_score {
+                    expected_value += score;
+                    continue;
+                }
+            }
+
             let score = if current_player == maximizing_player {
-                let mut moves: arrayvec::ArrayVec<StruggleMove, 4> =
-                    board.get_moves(dice_roll, maximizing_player, minimizing_player);
-                moves.sort_by_key(|mov| OrderedFloat(-score_move(rng, mov)));
 
                 let mut max_score = f64::NEG_INFINITY;
                 let mut best_move = moves.first().unwrap();
@@ -286,7 +302,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                                 minimizing_player,
                                 max_depth,
                                 depth + 1,
-                                rng,
                             ),
                             false,
                         ),
@@ -313,9 +328,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
 
                 max_score
             } else {
-                let mut moves = board.get_moves(dice_roll, minimizing_player, maximizing_player);
-                moves.sort_by_key(|mov| OrderedFloat(-score_move(rng, mov)));
-
                 let mut min_score = f64::INFINITY;
 
                 for mov in &moves {
@@ -338,7 +350,6 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                                 minimizing_player,
                                 max_depth,
                                 depth + 1,
-                                rng,
                             ),
                             false,
                         ),
@@ -355,6 +366,10 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
                 min_score
             };
 
+            if is_skip {
+                skip_score = Some(score);
+            }
+
             // Each roll is equally likely. The extra turn from rolling a 6 is handled by
             // the recursion, which gives the next turn to the same player.
             expected_value += score;
@@ -362,12 +377,47 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> GameTreePlayer<F> {
 
         expected_value /= 6.0;
 
-        if USE_TRANSPOSITION_TABLE && USE_TRANSPOSITION_TABLE_FOR_NON_LEAFS {
-            self.cache
-                .insert_if_better(hash, expected_value as f32, depth);
+        if USE_TRANSPOSITION_TABLE {
+            self.cache.insert(key, expected_value);
         }
 
         expected_value
+    }
+
+    /// Computes the expectiminimax score of each move from the current player's perspective.
+    pub fn score_moves(
+        &mut self,
+        ctx: &GameContext,
+        board: &Board,
+        moves: &[StruggleMove],
+    ) -> ArrayVec<f64, 4> {
+        self.cache.clear();
+        let next_turn = match ctx.dice {
+            6 => ctx.current_player,
+            _ => ctx.other_player,
+        };
+
+        moves
+            .iter()
+            .map(|mov| {
+                let new_board = board.with_move(ctx.current_player, mov);
+
+                let score = self.expectiminimax(
+                    &new_board,
+                    next_turn,
+                    ctx.current_player,
+                    ctx.other_player,
+                    self.max_depth,
+                    0,
+                );
+
+                if INFO_LOGGING {
+                    println!("Move {:?} scored: {}", mov, score);
+                }
+
+                score
+            })
+            .collect()
     }
 }
 
@@ -389,34 +439,15 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64 + Clone + Send + Sync> Strug
             println!("{} is selecting a move...", self.name());
         }
 
+        let scores = self.score_moves(ctx, board, moves);
+
         moves
             .iter()
-            .max_by_key(|mov| {
-                let new_board = board.with_move(ctx.current_player, mov);
-
-                let next_turn = match ctx.dice {
-                    6 => ctx.current_player,
-                    _ => ctx.other_player,
-                };
-
-                let score = self.expectiminimax(
-                    &new_board,
-                    next_turn,
-                    ctx.current_player,
-                    ctx.other_player,
-                    self.max_depth,
-                    0,
-                    rng,
-                );
-
-                if INFO_LOGGING {
-                    println!("Move {:?} scored: {}", mov, score);
-                }
-
-                // Add a bit of random noise to break ties
-                OrderedFloat(score + rng.gen::<f64>())
-            })
+            .zip(scores)
+            // Add a bit of random noise to break ties
+            .max_by_key(|(_, score)| OrderedFloat(score + rng.gen::<f64>()))
             .unwrap()
+            .0
     }
 
     fn reset(&mut self) {
@@ -434,6 +465,16 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> NamedPlayer for GameTreePla
     }
 }
 
+const RELATIVE_ADVANCEMENT_POWER: f64 = 1.1;
+
+/// `(1 - distance_to_goal / 28) ^ RELATIVE_ADVANCEMENT_POWER` for each possible distance.
+static RELATIVE_ADVANCEMENT: LazyLock<[f64; Board::TILES]> = LazyLock::new(|| {
+    std::array::from_fn(|distance| {
+        let relative_advancement = 1.0 - distance as f64 / 28.0;
+        relative_advancement.powf(RELATIVE_ADVANCEMENT_POWER)
+    })
+});
+
 fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
     let (own_pieces, enemy_pieces) = board.get_pieces(player, enemy);
 
@@ -449,7 +490,6 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
     const AT_EATING_DISTANCE_BONUS: f64 = 100.0;
     const BASE_PIECE_IN_GOAL_SCORE: f64 = 1000.0;
     const ADVANCE_PIECE_IN_GOAL_MULTIPLIER: f64 = 10.0;
-    const RELATIVE_ADVANCEMENT_POWER: f64 = 1.1;
     const CAN_ENTER_GOAL_BONUS: f64 = 20.0;
 
     let mut score = 0.0;
@@ -460,11 +500,9 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
                 score += BASE_PIECE_SCORE;
 
                 let distance_to_goal = board.distance_to_goal_entrance(player, *i);
-                let relative_advancement = 1.0 - distance_to_goal as f64 / 28.0;
 
                 // Encourage moving pieces that are already close to the goal further
-                score += relative_advancement.powf(RELATIVE_ADVANCEMENT_POWER)
-                    * ADVANCE_PIECE_MULTIPLIER;
+                score += RELATIVE_ADVANCEMENT[distance_to_goal as usize] * ADVANCE_PIECE_MULTIPLIER;
 
                 // Penalize for being in the enemy home, because it's risky (unless there are no pieces waiting)
                 if *i == enemy_home && enemy_pieces_waiting > 0 {
@@ -490,15 +528,13 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
                     }
                 }
 
-                // If the piece can enter a goal slot with a roll of 1-6, give a bonus for each slot
-                for goal_position in 0..4u8 {
-                    let is_free = board.goals[player as usize][goal_position as usize].is_none();
-                    if !is_free {
-                        continue;
-                    }
-                    let distance = board.distance_to_goal_slot(player, *i, goal_position);
-                    if distance >= 1 && distance <= 6 {
-                        score += CAN_ENTER_GOAL_BONUS;
+                // If the piece can enter a goal slot with a roll of 1-6, give a bonus for each slot.
+                // Goal slot n is distance_to_goal + n + 1 steps away.
+                if distance_to_goal <= 5 {
+                    for goal_position in 0..(6 - distance_to_goal).min(4) {
+                        if board.goals[player as usize][goal_position as usize].is_none() {
+                            score += CAN_ENTER_GOAL_BONUS;
+                        }
                     }
                 }
             }

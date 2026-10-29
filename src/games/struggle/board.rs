@@ -229,22 +229,36 @@ impl Board {
                     let other_player =
                         self.tiles[start as usize].expect("expected enemy piece at start");
                     self.home_bases[other_player as usize].add_piece();
+                    self.cached_pieces_mut(other_player)
+                        .retain(|p| *p != PiecePosition::Board(start));
                 }
 
                 self.tiles[start as usize] = Some(player);
                 self.home_bases[player as usize]
                     .remove_piece()
                     .expect("Player should have pieces left in home base");
+
+                let pieces = self.cached_pieces_mut(player);
+                pieces.push(PiecePosition::Board(start));
+                pieces.sort_unstable();
             }
             StruggleMove::MovePiece { from, to, eats } => {
                 if *eats {
                     let target_player = self.tiles[*to as usize]
                         .expect("expecting eating move to have piece in target");
                     self.home_bases[target_player as usize].add_piece();
+                    self.cached_pieces_mut(target_player)
+                        .retain(|p| *p != PiecePosition::Board(*to));
                 }
 
                 self.tiles[*to as usize] = self.tiles[*from as usize];
                 self.tiles[*from as usize] = None;
+
+                self.move_cached_piece(
+                    player,
+                    PiecePosition::Board(*from),
+                    PiecePosition::Board(*to),
+                );
             }
             StruggleMove::MoveToGoal {
                 from_board,
@@ -252,20 +266,55 @@ impl Board {
             } => {
                 self.goals[player as usize][*to_goal as usize] = self.tiles[*from_board as usize];
                 self.tiles[*from_board as usize] = None;
+
+                self.move_cached_piece(
+                    player,
+                    PiecePosition::Board(*from_board),
+                    PiecePosition::Goal(*to_goal),
+                );
             }
             StruggleMove::MoveInGoal { from_goal, to_goal } => {
                 self.goals[player as usize][*to_goal as usize] =
                     self.goals[player as usize][*from_goal as usize];
                 self.goals[player as usize][*from_goal as usize] = None;
+
+                self.move_cached_piece(
+                    player,
+                    PiecePosition::Goal(*from_goal),
+                    PiecePosition::Goal(*to_goal),
+                );
             }
             StruggleMove::SkipTurn => {}
         }
 
-        self.update_piece_cache();
+        debug_assert!(
+            self.piece_cache == self.get_pieces_internal(self.players.0, self.players.1),
+            "piece cache out of sync after {:?}",
+            mov
+        );
     }
 
+    /// Rebuilds the piece cache from scratch. Needed after modifying the board without `perform_move`.
     pub fn update_piece_cache(&mut self) {
         self.piece_cache = self.get_pieces_internal(self.players.0, self.players.1);
+    }
+
+    fn cached_pieces_mut(&mut self, player: PlayerColor) -> &mut PieceVec {
+        if player == self.players.0 {
+            &mut self.piece_cache.0
+        } else {
+            &mut self.piece_cache.1
+        }
+    }
+
+    fn move_cached_piece(&mut self, player: PlayerColor, from: PiecePosition, to: PiecePosition) {
+        let pieces = self.cached_pieces_mut(player);
+        let piece = pieces
+            .iter_mut()
+            .find(|p| **p == from)
+            .expect("moved piece should be in the piece cache");
+        *piece = to;
+        pieces.sort_unstable();
     }
 
     pub fn with_move(&self, player: PlayerColor, mov: &StruggleMove) -> Cow<'_, Self> {
