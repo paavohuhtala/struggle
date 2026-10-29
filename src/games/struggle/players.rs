@@ -525,8 +525,12 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
                 {
                     let distance_to_enemy = board.clockwise_distance(*i, enemy_i);
 
-                    // Small bonus for being within eating distance
-                    if distance_to_enemy >= 1 && distance_to_enemy <= 6 {
+                    // Small bonus for being within eating distance.
+                    // Moving past the goal entrance enters the goal, so enemies beyond it can't be reached.
+                    if distance_to_enemy >= 1
+                        && distance_to_enemy <= 6
+                        && distance_to_enemy <= distance_to_goal
+                    {
                         score += AT_EATING_DISTANCE_BONUS;
                     }
                 }
@@ -864,5 +868,41 @@ impl<P: StrugglePlayer> StrugglePlayer for DilutedPlayer<P> {
 impl<P: StrugglePlayer> NamedPlayer for DilutedPlayer<P> {
     fn name(&self) -> Cow<'static, str> {
         Cow::from(format!("{} {:.0}%", self.0.name(), self.1 * 100.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board_with_pieces(red: u8, yellow: u8) -> Board {
+        let mut board = Board::new(PlayerColor::Red, PlayerColor::Yellow);
+        board.tiles[red as usize] = Some(PlayerColor::Red);
+        board.tiles[yellow as usize] = Some(PlayerColor::Yellow);
+        board.update_piece_cache();
+        board
+    }
+
+    #[test]
+    fn eating_distance_bonus_within_reach() {
+        let near = board_with_pieces(5, 8);
+        let far = board_with_pieces(5, 20);
+
+        assert!(
+            heuristic_evaluate_side(&near, PlayerColor::Red, PlayerColor::Yellow)
+                > heuristic_evaluate_side(&far, PlayerColor::Red, PlayerColor::Yellow)
+        );
+    }
+
+    #[test]
+    fn no_eating_distance_bonus_past_goal_entrance() {
+        // Red's goal entrance is tile 27, so moving 4 tiles from 25 enters the goal instead of tile 1
+        let past_goal = board_with_pieces(25, 1);
+        let far = board_with_pieces(25, 20);
+
+        assert_eq!(
+            heuristic_evaluate_side(&past_goal, PlayerColor::Red, PlayerColor::Yellow),
+            heuristic_evaluate_side(&far, PlayerColor::Red, PlayerColor::Yellow)
+        );
     }
 }
