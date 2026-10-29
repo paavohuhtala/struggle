@@ -139,19 +139,19 @@ impl<A: TwistPlayer, B: TwistPlayer> RaceGame for TwistGame<A, B> {
         }
     }
 
-    fn play_turn(
+    fn play_turn_with_die(
         &mut self,
+        dice: Self::DiceState,
         rng: &mut rand::rngs::SmallRng,
-    ) -> (Self::DiceState, TurnResult<Self::PlayerId>) {
-        let dice = self.throw_dice(rng);
-        let ctx = self.create_turn_context(dice.clone());
+    ) -> TurnResult<Self::PlayerId> {
+        let ctx = self.create_turn_context(dice);
 
         let mut moves = self.get_moves(&ctx);
         moves.shuffle(rng);
 
         let mov = self.select_move(&ctx, &moves, rng);
 
-        (dice, self.apply_move(&ctx, mov))
+        self.apply_move(&ctx, mov)
     }
 }
 

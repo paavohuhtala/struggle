@@ -139,6 +139,35 @@ pub fn play_game<G: RaceGame>(game: &mut G) -> G::PlayerId {
     }
 }
 
+/// Plays a game where the dice and the players' decisions use separate random number generators.
+/// Turn order only depends on the dice, so replaying the same dice with the players swapped
+/// gives both players exactly the same rolls.
+pub fn play_game_seeded<G: RaceGame>(
+    game: &mut G,
+    first_player: G::PlayerId,
+    dice_rng: &mut SmallRng,
+    player_rng: &mut SmallRng,
+) -> G::PlayerId
+where
+    G::Move: Debug,
+{
+    game.set_current_player(first_player);
+
+    loop {
+        let dice = game.throw_dice(dice_rng);
+
+        match game.play_turn_with_die(dice, player_rng) {
+            TurnResult::PlayAgain => {}
+            TurnResult::PassTo(player) => {
+                game.set_current_player(player);
+            }
+            TurnResult::EndGame { winner } => {
+                return winner;
+            }
+        }
+    }
+}
+
 pub trait IntoGameStats<const MAX_MOVES: usize>: RaceGame {
     fn into_stats(self) -> Option<GameStats<MAX_MOVES>>;
 }
