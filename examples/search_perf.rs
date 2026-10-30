@@ -1,12 +1,13 @@
 //! Single-threaded throughput benchmark for the game tree search.
 //! Scores every move in a fixed set of positions and prints a checksum of the scores,
 //! which must stay unchanged when optimising the search.
-//! Run with `cargo run --release --example search_perf [max_depth] [positions]`.
+//! Run with `cargo run --release --example search_perf [max_depth] [positions] [learned]`.
 
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 use struggle_core::games::struggle::{
     board::Board,
     players::{default_heuristic, GameContext, GameTreePlayer},
+    tables::learned_heuristic,
     PlayerColor,
 };
 
@@ -54,13 +55,21 @@ pub fn main() {
     let mut rng = SmallRng::seed_from_u64(0x5747_6761);
     let positions = collect_positions(count, &mut rng);
 
-    let mut player = GameTreePlayer::new(default_heuristic, max_depth, "Expectiminimax");
+    match args.next().as_deref() {
+        Some("learned") => run(GameTreePlayer::new(learned_heuristic, max_depth, "Learned"), &positions),
+        _ => run(GameTreePlayer::new(default_heuristic, max_depth, "Expectiminimax"), &positions),
+    }
+}
 
+fn run<F: Fn(&Board, PlayerColor, PlayerColor) -> f64>(
+    mut player: GameTreePlayer<F>,
+    positions: &[(Board, GameContext)],
+) {
     let start = std::time::Instant::now();
     let mut checksum = 0.0f64;
     let mut best_moves_checksum = 0u64;
 
-    for (board, ctx) in &positions {
+    for (board, ctx) in positions {
         let moves = board.get_moves(ctx.dice, ctx.current_player, ctx.other_player);
         let scores = player.score_moves(ctx, board, &moves);
         for (i, score) in scores.iter().enumerate() {
@@ -78,7 +87,7 @@ pub fn main() {
 
     println!(
         "depth {}, {} positions: {:.3}s, {} evals, {:.1} ns/eval, checksum {:016x} ({:.10e}), best moves {:016x}",
-        max_depth,
+        player.max_depth,
         positions.len(),
         elapsed.as_secs_f64(),
         player.evaluations,

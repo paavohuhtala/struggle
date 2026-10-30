@@ -17,6 +17,7 @@ Work is split into workstreams below, roughly in the intended order. Each experi
 - Expectiminimax is correct (dice weighting fixed, unsound alpha-beta removed), ~3x faster than before, and caches internal nodes within a decision.
 - `default_heuristic` models threats as the probability of being eaten on the enemy's next turn. Its constants are a `HeuristicParams` struct, tuned with SPSA (section 1).
 - `examples/tune.rs`: sensitivity scan, SPSA and validation of the heuristic constants.
+- `learned_heuristic` (`tables.rs`): linear piece-square and threat tables fitted to rollout values. It beats `default_heuristic` head-to-head at depths 0–2 and is ~10% faster per evaluation. `search_perf ... learned` benchmarks it.
 
 Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 
@@ -26,6 +27,9 @@ Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 | Expectiminimax(1) | 72.3% (71.8%) | 10 |
 | Expectiminimax(2) | 73.1% (72.6%) | 100 |
 | Expectiminimax(3) | 73.1% (±0.5) | 1000 |
+| LearnedExpectiminimax(0) | 71.6% | 1 |
+| LearnedExpectiminimax(1) | 72.3% | 9 |
+| LearnedExpectiminimax(2) | 73.2% | 96 |
 | ExpectiminimaxBasic(2) | 64.1% | 57 |
 | ScoreMove | ~64% (blog draft, not re-measured) | – |
 
@@ -111,7 +115,20 @@ Findings:
 - **No gain in play from:** pips (−0.07), extra risk aversion (−0.26), two-turn threats (rollouts show no signal), and pieces within reach behind an enemy (+0.15 at depth 1, −0.37 ±0.17 at depth 2).
 
 Proposals, in order:
-1. **Learned piece-square and threat tables.** The current form has one advancement curve and a hand-built threat model. A more flexible version uses a value per distance to the goal (28 board tiles and 4 goal slots) and a value per (own piece, enemy piece) distance (1–12, both directions), for about 60 weights. Fit it to rollout values of sibling moves (as in `move_values`), not to game outcomes. Then refit on rollouts from the new heuristic. This generalizes both the advancement and threat terms and targets the "which piece to move" decisions directly.
+1. **Learned piece-square and threat tables.** Done: `learned_heuristic`. It has 110 weights:
+   - a value per distance to the goal entrance (28) and per goal slot (4);
+   - threat counts by enemy distance behind the piece (1–12) × the piece's advancement bucket (4);
+   - threats from enemy pieces entering the board (distance 0–6 × bucket);
+   - the no-piece-on-board and own-start-blocked indicators.
+
+   The weights are fitted with ridge regression to rollout values of sibling moves (`examples/fit_tables.rs`, 50k decisions × 1000 rollouts per move).
+   - Fit quality: held-out R² of sibling differences is 0.64–0.65, vs 0.56–0.58 for the default heuristic. Ridge 1e-4 was best.
+   - Round 1 (default heuristic as the policy) played even with the default. Round 2 (round 1's weights as the policy) is the one kept. Round 3 (100k decisions) was no better, so the iteration has converged.
+   - Round 2 vs the default (which already has the mobility term): +0.66 ±0.11 at depth 0, +0.47 ±0.11 at depth 1, +0.21 ±0.09 at depth 2 on fresh seeds, +0.09 ±0.32 at depth 3.
+   - Against Random it's slightly worse at depth 0 (71.6% vs 71.8%) and equal at depths 1–2. It was fitted to rollouts between competent players, not to exploiting random play.
+   - The fitted weights resemble the default heuristic: smooth advancement values, threat penalties that drop off past 6 squares, and about 1.4× the expected loss of a piece. Most entry-threat cells are zero, since the start squares are 14 apart.
+   - Split own/enemy tables (aware that the enemy moves next) add only +0.02 R², so making the heuristic aware of whose turn it is isn't promising.
+   - Most of the gap to the noise ceiling (R² ~0.9) remains. Candidates: interactions between pieces of the same side (e.g. blocking, two pieces threatened at once), and fitting at depth 1 instead of depth-0 rollouts.
 2. **Mobility term for shallow search.** Done: `nothing_on_board_penalty` = 250. Head-to-head vs no penalty: +0.21 ±0.03 at depth 0, +0.25 ±0.04 at depth 1, +0.08 ±0.12 at depth 2. On the benchmark seeds vs Random: +0.19, +0.26 and +0.24 points at depths 0–2. It costs no measurable speed.
 3. **Rollout-based player.** Depth-0 games run at about a million per second on all cores, so a player that scores moves by a few hundred shared-dice rollouts is affordable. It gives an upper bound on what a better heuristic could reach and is a stronger opponent for later comparisons.
 

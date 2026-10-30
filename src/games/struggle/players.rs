@@ -695,6 +695,10 @@ pub fn expectiminimax(depth: u8) -> impl StrugglePlayer {
     }
 }
 
+pub fn learned_expectiminimax(depth: u8) -> impl StrugglePlayer {
+    GameTreePlayer::new(super::tables::learned_heuristic, depth, "LearnedExpectiminimax")
+}
+
 pub fn parameterized_expectiminimax(
     params: HeuristicParams,
     depth: u8,
