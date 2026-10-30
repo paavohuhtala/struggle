@@ -519,7 +519,7 @@ impl Default for HeuristicParams {
 static DEFAULT_PARAMS: LazyLock<HeuristicParams> = LazyLock::new(HeuristicParams::default);
 
 /// Probability that the enemy can eat the piece at `pos` on its next turn, assuming it always does so when possible.
-fn probability_of_being_eaten(board: &Board, pos: u8, enemy: PlayerColor, enemy_pieces: &PieceVec) -> f64 {
+pub fn probability_of_being_eaten(board: &Board, pos: u8, enemy: PlayerColor, enemy_pieces: &PieceVec) -> f64 {
     const ONE_ROLL: f64 = 1.0 / 6.0;
     // A 6 followed by another roll
     const TWO_ROLLS: f64 = 1.0 / 36.0;

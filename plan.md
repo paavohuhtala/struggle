@@ -56,7 +56,7 @@ Remaining:
 
 - Re-run the depth sweep (0–4) with the tuned constants.
 - Tune all 7 parameters (unfreeze the flat ones) as a check, and tune at depth 0 to compare its optimum with the deeper ones.
-- The optional feature regression below, which is the more promising route to bigger gains, since the constants of the current form are close to their limit.
+- New features (below): the constants of the current form are close to their limit.
 
 ### Setup
 
@@ -95,9 +95,25 @@ Remaining:
 
 - Tuned constants, the tuning curve, the sensitivity scan, and the new win rate table (including vs Random). Re-run the depth sweep (0–4) with the tuned heuristic.
 
-### Optional: fit features to outcomes
+### New features
 
-- Regress position features against self-play game outcomes. This is much less noisy than tournaments, and the residuals can point to features worth adding (e.g. two-turn risk, threats against enemy pieces, blocking). The solver oracle in section 3 is the exact version of this.
+Tools:
+- `examples/move_values.rs` samples decisions from depth-1 self-play and estimates each candidate move's win probability with 2000 rollouts. The rollouts use the depth-0 player, and sibling moves share their dice. It reports the regret of the heuristic's choices, broken down by move kind. It also reports which features explain the value differences between sibling moves beyond the heuristic, with weights in heuristic points.
+- `examples/try_features.rs` plays the default heuristic plus extra feature terms against the default.
+- Candidate features live in `examples/common/features.rs`.
+
+Findings:
+- **Regressing on game outcomes is misleading.** A logistic fit of "the player who just moved wins" picks up race features (pips, pieces home or in the goal). These mostly measure how the dice have gone so far, not decision quality. Used as a heuristic, the fitted model lost 47.7% ±0.25 vs the default at depth 1.
+- **Rollout values of sibling moves are a good signal.** Their split-half reliability is 0.93, so a perfect predictor could explain about 93% of the differences between sibling moves. The heuristic explains 59%, and all 13 candidate features together add 9%.
+- **Regret per decision matches head-to-head results.** In win-probability points vs the rollout-best move: depth 0 0.40, depth 1 0.34, random moves 1.65. The difference between depths 0 and 1 matches their head-to-head result. Depth 1 picks the rollout-best move 69% of the time.
+- **Where the regret is.** 68% of depth-1 regret comes from choosing which piece to make a plain move with, and there's no front-or-rear bias in those mistakes. Another 4% is entering a piece when a capture was better, which costs 4.3 points per instance, the most expensive kind of mistake.
+- **Mobility features help at depth 1 but not at depth 2.** Examples: a penalty for having no piece on the board while pieces are waiting, the number of dice values with a legal move, or the probability of having to skip. They give +0.2–0.28 ±0.1 points at depth 1 and +0.08 ±0.12 at depth 2. Two plies of search already see whether the next roll can be used. The weight of the no-piece-on-board penalty is flat between −150 and −700.
+- **No gain in play from:** pips (−0.07), extra risk aversion (−0.26), two-turn threats (rollouts show no signal), and pieces within reach behind an enemy (+0.15 at depth 1, −0.37 ±0.17 at depth 2).
+
+Proposals, in order:
+1. **Learned piece-square and threat tables.** The current form has one advancement curve and a hand-built threat model. A more flexible version uses a value per distance to the goal (28 board tiles and 4 goal slots) and a value per (own piece, enemy piece) distance (1–12, both directions), for about 60 weights. Fit it to rollout values of sibling moves (as in `move_values`), not to game outcomes. Then refit on rollouts from the new heuristic. This generalizes both the advancement and threat terms and targets the "which piece to move" decisions directly.
+2. **Mobility term for shallow search.** Add the no-piece-on-board penalty (about −250) if depth 0–1 players matter, e.g. as a cheap rollout policy or as the baseline compared against the solver. It's free at depth 2, but doesn't help there.
+3. **Rollout-based player.** Depth-0 games run at about a million per second on all cores, so a player that scores moves by a few hundred shared-dice rollouts is affordable. It gives an upper bound on what a better heuristic could reach and is a stronger opponent for later comparisons.
 
 ## 2. Opponent models and other objectives
 
