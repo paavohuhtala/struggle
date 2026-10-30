@@ -15,17 +15,18 @@ Work is split into workstreams below, roughly in the intended order. Each experi
 - `examples/search_bench.rs`: deterministic tournament with paired, seat-swapped games (same dice, seats swapped). ~3 minutes for the full suite; pass a multiplier (e.g. `0.25`) for quick runs.
 - `examples/search_perf.rs`: single-threaded search throughput on fixed positions, with checksums of move scores and best moves to verify that optimizations don't change results.
 - Expectiminimax is correct (dice weighting fixed, unsound alpha-beta removed), ~3x faster than before, and caches internal nodes within a decision.
-- `default_heuristic` models threats as the probability of being eaten on the enemy's next turn.
+- `default_heuristic` models threats as the probability of being eaten on the enemy's next turn. Its constants are a `HeuristicParams` struct, tuned with SPSA (section 1).
+- `examples/tune.rs`: sensitivity scan, SPSA and validation of the heuristic constants.
 
 Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 
 | Player | vs Random | Evaluations / turn |
 | --- | --- | --- |
-| Expectiminimax(0) | 71.2% | 1 |
-| Expectiminimax(1) | 71.8% | 10 |
-| Expectiminimax(2) | 72.6% | 100 |
-| Expectiminimax(3) | ~73% (±1) | 1000 |
-| ExpectiminimaxBasic(2) | 64.0% | 57 |
+| Expectiminimax(0) | 71.6% (71.2% before tuning) | 1 |
+| Expectiminimax(1) | 72.0% (71.8%) | 10 |
+| Expectiminimax(2) | 72.9% (72.6%) | 100 |
+| Expectiminimax(3) | 72.8% (±0.5) | 1000 |
+| ExpectiminimaxBasic(2) | 64.1% | 57 |
 | ScoreMove | ~64% (blog draft, not re-measured) | – |
 
 Findings so far:
@@ -39,6 +40,23 @@ Findings so far:
 Goal: find the limits of the current approach (heuristic + shallow expectiminimax), to compare against the exact solution later.
 
 This tunes the constants of the current heuristic, so it finds the limit of this functional form, not of heuristic search in general. The results should be stated that way.
+
+### Results so far
+
+Setup, the sensitivity scan and SPSA at depths 1 and 2 are done. The tuned constants are the new defaults: `advance_piece_multiplier` 200 → 70, `base_piece_in_goal_score` 1000 → 750, `threat_weight` 1.5 → 1.6. The rest are unchanged.
+
+- Tuned vs the old constants on held-out seeds: +0.12 ±0.10 points at depth 1, +0.32 ±0.12 at depth 2, 0.00 ±0.29 at depth 3. The gains are small: the hand-tuned constants were already close to optimal.
+- Sensitivity scan (depth 1, ×0.5 / ×1.5 vs the old constants): only `base_piece_in_goal_score` matters much (40.4% / 48.1%). `own_home_penalty`, `advance_piece_in_goal_multiplier` and `can_enter_goal_bonus` were flat within ±0.1 points and are frozen.
+- At depth 1 the optimum is a broad plateau. SPSA from the old constants drifted without gaining anything (49.98% ±0.08 vs the old constants), and from a deliberately bad start (47.8%) it recovered to the plateau (49.95% ±0.10). So the optimizer works, and the result isn't sensitive to the starting point.
+- The depth-2 optimum is at lower piece advancement and goal values than the depth-1 optimum. `advance_piece_multiplier` trends downwards along a flat ridge: 69 gave +0.39, 40 gave +0.14 and 0 gave −0.03 vs the old constants, so it was stopped at 70. `relative_advancement_power` barely matters once the advancement multiplier is small.
+- Same-dice pairs between similar players are strongly correlated: head-to-head is ±0.15 points at 200k games, about half the noise estimated below.
+- Measured throughput is ~100k games/s at depth 1 and ~20k games/s at depth 2. SPSA at depth 2 (600 iterations × 20k games) takes ~15 minutes.
+
+Remaining:
+
+- Re-run the depth sweep (0–4) with the tuned constants.
+- Tune all 7 parameters (unfreeze the flat ones) as a check, and tune at depth 0 to compare its optimum with the deeper ones.
+- The optional feature regression below, which is the more promising route to bigger gains, since the constants of the current form are close to their limit.
 
 ### Setup
 

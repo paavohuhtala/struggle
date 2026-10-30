@@ -503,11 +503,11 @@ impl Default for HeuristicParams {
         let mut params = HeuristicParams {
             base_piece_score: 550.0,
             own_home_penalty: 100.0,
-            advance_piece_multiplier: 200.0,
-            base_piece_in_goal_score: 1000.0,
+            advance_piece_multiplier: 70.0,
+            base_piece_in_goal_score: 750.0,
             advance_piece_in_goal_multiplier: 10.0,
             can_enter_goal_bonus: 20.0,
-            threat_weight: 1.5,
+            threat_weight: 1.6,
             relative_advancement_power: 0.0,
             relative_advancement: [0.0; Board::TILES],
         };
