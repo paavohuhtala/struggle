@@ -479,6 +479,8 @@ pub struct HeuristicParams {
     pub can_enter_goal_bonus: f64,
     /// Overweighting the risk a bit works better than the plain expected loss
     pub threat_weight: f64,
+    /// Without pieces on the board, only a 6 can be used
+    pub nothing_on_board_penalty: f64,
     relative_advancement_power: f64,
     /// `(1 - distance_to_goal / 28) ^ relative_advancement_power` for each possible distance
     relative_advancement: [f64; Board::TILES],
@@ -508,6 +510,7 @@ impl Default for HeuristicParams {
             advance_piece_in_goal_multiplier: 10.0,
             can_enter_goal_bonus: 20.0,
             threat_weight: 1.6,
+            nothing_on_board_penalty: 250.0,
             relative_advancement_power: 0.0,
             relative_advancement: [0.0; Board::TILES],
         };
@@ -569,10 +572,12 @@ fn heuristic_evaluate_side(
     let my_pieces_waiting = board.home_bases[player as usize].pieces_waiting;
 
     let mut score = 0.0;
+    let mut pieces_on_board = 0;
 
     for piece in own_pieces {
         match piece {
             PiecePosition::Board(i) => {
+                pieces_on_board += 1;
                 let distance_to_goal = board.distance_to_goal_entrance(player, *i);
 
                 // Encourage moving pieces that are already close to the goal further
@@ -606,6 +611,10 @@ fn heuristic_evaluate_side(
                     + (*n as f64 / 3.0) * params.advance_piece_in_goal_multiplier;
             }
         }
+    }
+
+    if pieces_on_board == 0 && my_pieces_waiting > 0 {
+        score -= params.nothing_on_board_penalty;
     }
 
     score

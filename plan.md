@@ -22,10 +22,10 @@ Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 
 | Player | vs Random | Evaluations / turn |
 | --- | --- | --- |
-| Expectiminimax(0) | 71.6% (71.2% before tuning) | 1 |
-| Expectiminimax(1) | 72.0% (71.8%) | 10 |
-| Expectiminimax(2) | 72.9% (72.6%) | 100 |
-| Expectiminimax(3) | 72.8% (±0.5) | 1000 |
+| Expectiminimax(0) | 71.8% (71.2% before tuning and the mobility term) | 1 |
+| Expectiminimax(1) | 72.3% (71.8%) | 10 |
+| Expectiminimax(2) | 73.1% (72.6%) | 100 |
+| Expectiminimax(3) | 73.1% (±0.5) | 1000 |
 | ExpectiminimaxBasic(2) | 64.1% | 57 |
 | ScoreMove | ~64% (blog draft, not re-measured) | – |
 
@@ -112,7 +112,7 @@ Findings:
 
 Proposals, in order:
 1. **Learned piece-square and threat tables.** The current form has one advancement curve and a hand-built threat model. A more flexible version uses a value per distance to the goal (28 board tiles and 4 goal slots) and a value per (own piece, enemy piece) distance (1–12, both directions), for about 60 weights. Fit it to rollout values of sibling moves (as in `move_values`), not to game outcomes. Then refit on rollouts from the new heuristic. This generalizes both the advancement and threat terms and targets the "which piece to move" decisions directly.
-2. **Mobility term for shallow search.** Add the no-piece-on-board penalty (about −250) if depth 0–1 players matter, e.g. as a cheap rollout policy or as the baseline compared against the solver. It's free at depth 2, but doesn't help there.
+2. **Mobility term for shallow search.** Done: `nothing_on_board_penalty` = 250. Head-to-head vs no penalty: +0.21 ±0.03 at depth 0, +0.25 ±0.04 at depth 1, +0.08 ±0.12 at depth 2. On the benchmark seeds vs Random: +0.19, +0.26 and +0.24 points at depths 0–2. It costs no measurable speed.
 3. **Rollout-based player.** Depth-0 games run at about a million per second on all cores, so a player that scores moves by a few hundred shared-dice rollouts is affordable. It gives an upper bound on what a better heuristic could reach and is a stronger opponent for later comparisons.
 
 ## 2. Opponent models and other objectives
