@@ -468,15 +468,55 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> NamedPlayer for GameTreePla
     }
 }
 
-const RELATIVE_ADVANCEMENT_POWER: f64 = 1.1;
+/// Tunable constants of `default_heuristic`.
+#[derive(Clone, Debug)]
+pub struct HeuristicParams {
+    pub base_piece_score: f64,
+    pub own_home_penalty: f64,
+    pub advance_piece_multiplier: f64,
+    pub base_piece_in_goal_score: f64,
+    pub advance_piece_in_goal_multiplier: f64,
+    pub can_enter_goal_bonus: f64,
+    /// Overweighting the risk a bit works better than the plain expected loss
+    pub threat_weight: f64,
+    relative_advancement_power: f64,
+    /// `(1 - distance_to_goal / 28) ^ relative_advancement_power` for each possible distance
+    relative_advancement: [f64; Board::TILES],
+}
 
-/// `(1 - distance_to_goal / 28) ^ RELATIVE_ADVANCEMENT_POWER` for each possible distance.
-static RELATIVE_ADVANCEMENT: LazyLock<[f64; Board::TILES]> = LazyLock::new(|| {
-    std::array::from_fn(|distance| {
-        let relative_advancement = 1.0 - distance as f64 / 28.0;
-        relative_advancement.powf(RELATIVE_ADVANCEMENT_POWER)
-    })
-});
+impl HeuristicParams {
+    pub fn relative_advancement_power(&self) -> f64 {
+        self.relative_advancement_power
+    }
+
+    pub fn set_relative_advancement_power(&mut self, power: f64) {
+        self.relative_advancement_power = power;
+        self.relative_advancement = std::array::from_fn(|distance| {
+            let relative_advancement = 1.0 - distance as f64 / 28.0;
+            relative_advancement.powf(power)
+        });
+    }
+}
+
+impl Default for HeuristicParams {
+    fn default() -> Self {
+        let mut params = HeuristicParams {
+            base_piece_score: 550.0,
+            own_home_penalty: 100.0,
+            advance_piece_multiplier: 200.0,
+            base_piece_in_goal_score: 1000.0,
+            advance_piece_in_goal_multiplier: 10.0,
+            can_enter_goal_bonus: 20.0,
+            threat_weight: 1.5,
+            relative_advancement_power: 0.0,
+            relative_advancement: [0.0; Board::TILES],
+        };
+        params.set_relative_advancement_power(1.1);
+        params
+    }
+}
+
+static DEFAULT_PARAMS: LazyLock<HeuristicParams> = LazyLock::new(HeuristicParams::default);
 
 /// Probability that the enemy can eat the piece at `pos` on its next turn, assuming it always does so when possible.
 fn probability_of_being_eaten(board: &Board, pos: u8, enemy: PlayerColor, enemy_pieces: &PieceVec) -> f64 {
@@ -517,20 +557,16 @@ fn probability_of_being_eaten(board: &Board, pos: u8, enemy: PlayerColor, enemy_
     1.0 - survival
 }
 
-fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
+fn heuristic_evaluate_side(
+    params: &HeuristicParams,
+    board: &Board,
+    player: PlayerColor,
+    enemy: PlayerColor,
+) -> f64 {
     let (own_pieces, enemy_pieces) = board.get_pieces(player, enemy);
 
     let my_home = Board::get_start(player);
     let my_pieces_waiting = board.home_bases[player as usize].pieces_waiting;
-
-    const BASE_PIECE_SCORE: f64 = 550.0;
-    const OWN_HOME_PENALTY: f64 = 100.0;
-    const ADVANCE_PIECE_MULTIPLIER: f64 = 200.0;
-    const BASE_PIECE_IN_GOAL_SCORE: f64 = 1000.0;
-    const ADVANCE_PIECE_IN_GOAL_MULTIPLIER: f64 = 10.0;
-    const CAN_ENTER_GOAL_BONUS: f64 = 20.0;
-    // Overweighting the risk a bit works better than the plain expected loss
-    const THREAT_WEIGHT: f64 = 1.5;
 
     let mut score = 0.0;
 
@@ -540,17 +576,18 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
                 let distance_to_goal = board.distance_to_goal_entrance(player, *i);
 
                 // Encourage moving pieces that are already close to the goal further
-                let piece_value = BASE_PIECE_SCORE
-                    + RELATIVE_ADVANCEMENT[distance_to_goal as usize] * ADVANCE_PIECE_MULTIPLIER;
+                let piece_value = params.base_piece_score
+                    + params.relative_advancement[distance_to_goal as usize]
+                        * params.advance_piece_multiplier;
 
                 // Expected loss if the enemy eats the piece on its next turn
                 let risk = probability_of_being_eaten(board, *i, enemy, enemy_pieces);
-                score += piece_value * (1.0 - THREAT_WEIGHT * risk);
+                score += piece_value * (1.0 - params.threat_weight * risk);
 
                 // Give a small penalty for being in your own home (if there are still pieces waiting)
                 // because it blocks mobilizing other pieces
                 if *i == my_home && my_pieces_waiting > 0 {
-                    score -= OWN_HOME_PENALTY;
+                    score -= params.own_home_penalty;
                 }
 
                 // If the piece can enter a goal slot with a roll of 1-6, give a bonus for each slot.
@@ -558,14 +595,15 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
                 if distance_to_goal <= 5 {
                     for goal_position in 0..(6 - distance_to_goal).min(4) {
                         if board.goals[player as usize][goal_position as usize].is_none() {
-                            score += CAN_ENTER_GOAL_BONUS;
+                            score += params.can_enter_goal_bonus;
                         }
                     }
                 }
             }
             PiecePosition::Goal(n) => {
                 score +=
-                    BASE_PIECE_IN_GOAL_SCORE + (*n as f64 / 3.0) * ADVANCE_PIECE_IN_GOAL_MULTIPLIER;
+                    params.base_piece_in_goal_score
+                    + (*n as f64 / 3.0) * params.advance_piece_in_goal_multiplier;
             }
         }
     }
@@ -574,6 +612,15 @@ fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColo
 }
 
 pub fn default_heuristic(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
+    parameterized_heuristic(&DEFAULT_PARAMS, board, player, enemy)
+}
+
+pub fn parameterized_heuristic(
+    params: &HeuristicParams,
+    board: &Board,
+    player: PlayerColor,
+    enemy: PlayerColor,
+) -> f64 {
     match board.get_winner() {
         Some(winner) if winner == player => {
             return WIN_SCORE;
@@ -584,8 +631,8 @@ pub fn default_heuristic(board: &Board, player: PlayerColor, enemy: PlayerColor)
         None => {}
     }
 
-    let my_score = heuristic_evaluate_side(board, player, enemy);
-    let enemy_score = heuristic_evaluate_side(board, enemy, player);
+    let my_score = heuristic_evaluate_side(params, board, player, enemy);
+    let enemy_score = heuristic_evaluate_side(params, board, enemy, player);
     my_score - enemy_score
 }
 
@@ -637,6 +684,18 @@ pub fn expectiminimax(depth: u8) -> impl StrugglePlayer {
         evaluations: 0,
         cache: Default::default(),
     }
+}
+
+pub fn parameterized_expectiminimax(
+    params: HeuristicParams,
+    depth: u8,
+    name: &'static str,
+) -> impl StrugglePlayer {
+    GameTreePlayer::new(
+        move |board: &Board, player, enemy| parameterized_heuristic(&params, board, player, enemy),
+        depth,
+        name,
+    )
 }
 
 pub fn expectiminimax_mvp(depth: u8) -> impl StrugglePlayer {

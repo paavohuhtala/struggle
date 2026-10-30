@@ -9,6 +9,7 @@ use self::{
 };
 
 pub mod board;
+pub mod matches;
 pub mod players;
 pub mod transposition_table;
 
