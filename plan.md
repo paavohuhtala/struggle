@@ -38,12 +38,48 @@ Findings so far:
 
 Goal: find the limits of the current approach (heuristic + shallow expectiminimax), to compare against the exact solution later.
 
-- Make the constants of `heuristic_evaluate_side` a parameter struct (`BASE_PIECE_SCORE`, `OWN_HOME_PENALTY`, `ADVANCE_PIECE_MULTIPLIER`, `RELATIVE_ADVANCEMENT_POWER`, `BASE_PIECE_IN_GOAL_SCORE`, `ADVANCE_PIECE_IN_GOAL_MULTIPLIER`, `CAN_ENTER_GOAL_BONUS`, `THREAT_WEIGHT`). `GameTreePlayer` already accepts closures, so a closure capturing the parameters works without changing the search. `RELATIVE_ADVANCEMENT` is a static lookup table, so the power has to move into the parameters (a per-parameter-set table).
-- Tune at depth 0 or 1 (fast), validate the result at depth 2.
-- Method: start with SPSA or a simple coordinate search; CMA-ES if that stalls. Use the paired, seeded games so that the candidate and the incumbent see the same dice (common random numbers).
-- Objective: head-to-head vs the current best and win rate vs Random. Watch for overfitting to a single opponent.
-- Natural normalization: one constant can be fixed (e.g. `BASE_PIECE_SCORE`), since only ratios matter.
-- Output: tuned constants, the tuning curve, and the new win rate table. Re-run the depth sweep (0–4) with the tuned heuristic.
+This tunes the constants of the current heuristic, so it finds the limit of this functional form, not of heuristic search in general. The results should be stated that way.
+
+### Setup
+
+- Make the constants of `heuristic_evaluate_side` a parameter struct (`BASE_PIECE_SCORE`, `OWN_HOME_PENALTY`, `ADVANCE_PIECE_MULTIPLIER`, `RELATIVE_ADVANCEMENT_POWER`, `BASE_PIECE_IN_GOAL_SCORE`, `ADVANCE_PIECE_IN_GOAL_MULTIPLIER`, `CAN_ENTER_GOAL_BONUS`, `THREAT_WEIGHT`). `GameTreePlayer` already accepts closures, so a closure capturing the parameters works without changing the search. The struct holds its own `RELATIVE_ADVANCEMENT` table (29 entries) computed from the power, replacing the static `LazyLock`.
+- Move the match runner from `search_bench.rs` into the library and make it return its statistics instead of printing them, so the tuner and the benchmark share it.
+- Free parameters: only ratios of the six score constants matter (as long as `WIN_SCORE` = 1e10 dominates), so fix `BASE_PIECE_SCORE`. `THREAT_WEIGHT` and `RELATIVE_ADVANCEMENT_POWER` are dimensionless. That leaves 7 free parameters. Bounds: `THREAT_WEIGHT ≥ 0`, power > 0.
+
+### Budget and noise
+
+- Throughput (all cores): ~1M games/s at depth 0, ~250k/s at depth 1, ~30k/s at depth 2. Compute is not the bottleneck.
+- Head-to-head between similar players is ±0.34 points at 50k games (~70% split pairs). Resolving a 0.2-point difference takes ~150k games: under 1 s at depth 1, ~5 s at depth 2.
+- Tune at depth 1 and do the final runs at depth 2. Don't tune at depth 0: its best constants partly compensate for the missing search (`THREAT_WEIGHT` > 1 likely already does) and won't transfer. If several depths are tuned, report the constants per depth; how they differ is a finding in itself.
+
+### Method
+
+1. **Sensitivity scan** first: change one parameter at a time by ±50% and play head-to-head vs the original. Freeze the parameters that turn out flat (`ADVANCE_PIECE_IN_GOAL_MULTIPLIER` and `CAN_ENTER_GOAL_BONUS` are candidates) and record that as a finding.
+2. **SPSA** on the rest. Each step plays θ+ against θ− directly on the same seeds, which estimates the gradient from a single match (the approach used by fishtest).
+   - Perturb in log space, or with a separate scale per parameter, since the constants span 1.1–1000.
+   - Use large perturbations (~10–20% of the value): at shallow depths small changes often alter no move at all, so the objective is flat locally.
+   - Average the last N iterates rather than taking the final θ.
+3. CMA-ES only as a fallback if SPSA stalls; at this noise level it needs large populations.
+
+### Seeds
+
+- Common random numbers within a step (θ+ and θ− see the same dice), fresh seeds for every step. Reusing seeds overfits to a fixed set of dice.
+- Validate on a held-out seed range, disjoint from the `0..pairs` range used by `search_bench`.
+
+### Objective and acceptance
+
+- Primary objective: self-play (θ+ vs θ−). Don't tune against Random.
+- Win rate vs Random stays as a benchmark: it shows how well a competent player does against a random one (question 3, alongside the best-response expectimax in section 2).
+- Track drift during tuning with fixed opponents: the original constants, Random and `ScoreMove`. Self-play can drift into a cycle that loses to the original.
+- Keep the tuned constants only if they beat the original at depth 2 on held-out seeds with the 95% CI excluding 50%. Otherwise record the finding and revert.
+
+### Output
+
+- Tuned constants, the tuning curve, the sensitivity scan, and the new win rate table (including vs Random). Re-run the depth sweep (0–4) with the tuned heuristic.
+
+### Optional: fit features to outcomes
+
+- Regress position features against self-play game outcomes. This is much less noisy than tournaments, and the residuals can point to features worth adding (e.g. two-turn risk, threats against enemy pieces, blocking). The solver oracle in section 3 is the exact version of this.
 
 ## 2. Opponent models and other objectives
 
