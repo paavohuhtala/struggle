@@ -13,6 +13,7 @@ use crate::game::NamedPlayer;
 
 use super::{
     board::{Board, PiecePosition, PieceVec, StruggleMove},
+    tables::learned_heuristic,
     transposition_table::{get_board_hash, BoardHash},
     PlayerColor,
 };
@@ -468,7 +469,7 @@ impl<F: Fn(&Board, PlayerColor, PlayerColor) -> f64> NamedPlayer for GameTreePla
     }
 }
 
-/// Tunable constants of `default_heuristic`.
+/// Tunable constants of `handcrafted_heuristic`.
 #[derive(Clone, Debug)]
 pub struct HeuristicParams {
     pub base_piece_score: f64,
@@ -620,7 +621,12 @@ fn heuristic_evaluate_side(
     score
 }
 
+/// The strongest heuristic, currently the learned tables.
 pub fn default_heuristic(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
+    learned_heuristic(board, player, enemy)
+}
+
+pub fn handcrafted_heuristic(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
     parameterized_heuristic(&DEFAULT_PARAMS, board, player, enemy)
 }
 
@@ -695,8 +701,8 @@ pub fn expectiminimax(depth: u8) -> impl StrugglePlayer {
     }
 }
 
-pub fn learned_expectiminimax(depth: u8) -> impl StrugglePlayer {
-    GameTreePlayer::new(super::tables::learned_heuristic, depth, "LearnedExpectiminimax")
+pub fn handcrafted_expectiminimax(depth: u8) -> impl StrugglePlayer {
+    GameTreePlayer::new(handcrafted_heuristic, depth, "HandcraftedExpectiminimax")
 }
 
 pub fn parameterized_expectiminimax(

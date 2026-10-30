@@ -1,13 +1,12 @@
 //! Single-threaded throughput benchmark for the game tree search.
 //! Scores every move in a fixed set of positions and prints a checksum of the scores,
 //! which must stay unchanged when optimising the search.
-//! Run with `cargo run --release --example search_perf [max_depth] [positions] [learned]`.
+//! Run with `cargo run --release --example search_perf [max_depth] [positions] [handcrafted]`.
 
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 use struggle_core::games::struggle::{
     board::Board,
-    players::{default_heuristic, GameContext, GameTreePlayer},
-    tables::learned_heuristic,
+    players::{default_heuristic, handcrafted_heuristic, GameContext, GameTreePlayer},
     PlayerColor,
 };
 
@@ -56,7 +55,7 @@ pub fn main() {
     let positions = collect_positions(count, &mut rng);
 
     match args.next().as_deref() {
-        Some("learned") => run(GameTreePlayer::new(learned_heuristic, max_depth, "Learned"), &positions),
+        Some("handcrafted") => run(GameTreePlayer::new(handcrafted_heuristic, max_depth, "Handcrafted"), &positions),
         _ => run(GameTreePlayer::new(default_heuristic, max_depth, "Expectiminimax"), &positions),
     }
 }

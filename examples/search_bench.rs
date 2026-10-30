@@ -4,8 +4,8 @@
 use struggle_core::games::struggle::{
     matches::play_match,
     players::{
-        expectiminimax, expectiminimax_mvp, learned_expectiminimax, RandomPlayer, ScoreMovePlayer,
-        StrugglePlayer,
+        expectiminimax, expectiminimax_mvp, handcrafted_expectiminimax, RandomPlayer,
+        ScoreMovePlayer, StrugglePlayer,
     },
 };
 
@@ -57,10 +57,10 @@ pub fn main() {
     run(expectiminimax(2), expectiminimax(0), g(200_000));
     run(expectiminimax(2), expectiminimax(1), g(200_000));
 
-    run(learned_expectiminimax(0), RandomPlayer, g(1_000_000));
-    run(learned_expectiminimax(1), RandomPlayer, g(1_000_000));
-    run(learned_expectiminimax(2), RandomPlayer, g(200_000));
-    run(learned_expectiminimax(2), expectiminimax(2), g(200_000));
+    run(handcrafted_expectiminimax(0), RandomPlayer, g(1_000_000));
+    run(handcrafted_expectiminimax(1), RandomPlayer, g(1_000_000));
+    run(handcrafted_expectiminimax(2), RandomPlayer, g(200_000));
+    run(expectiminimax(2), handcrafted_expectiminimax(2), g(200_000));
 
     run(expectiminimax_mvp(0), RandomPlayer, g(1_000_000));
     run(expectiminimax_mvp(1), RandomPlayer, g(1_000_000));

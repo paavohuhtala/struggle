@@ -1,4 +1,4 @@
-//! Automatic tuning of the `default_heuristic` constants.
+//! Automatic tuning of the `handcrafted_heuristic` constants.
 //! Run with `cargo run --release --example tune <command>`, where command is one of:
 //! - `scan [depth] [pairs]`: change one parameter at a time and play vs the defaults
 //! - `spsa [depth] [iterations] [pairs_per_iteration] [7 starting values]`: tune with SPSA via self-play
