@@ -79,7 +79,6 @@ All of these share the same state space and only differ in the update rule:
 ### Pruning and structure
 
 - **Pieces in the goal can never be eaten.** The number of goal pieces of each player never decreases, and goal pieces only move forward. So the state space decomposes into layers by the two goal configurations, which can be solved from the most advanced layers backwards. Within a layer, captures create cycles, so the layer needs iteration (value iteration or policy iteration), but other layers are only read. This keeps memory to roughly one layer plus the layers it transitions into.
-- **Dead goal pieces:** a piece in the last goal slot, or a contiguous block of pieces at the end of the goal, can never move again. Such goal configurations can be collapsed to "n dead pieces + remaining goal configuration".
 - Check which states are actually reachable (e.g. via a BFS from the start state) and whether unreachable states are a significant fraction.
 - Exact state count per layer before committing to an encoding.
 
