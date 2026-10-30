@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use crate::game::NamedPlayer;
 
 use super::{
-    board::{Board, PiecePosition, StruggleMove},
+    board::{Board, PiecePosition, PieceVec, StruggleMove},
     transposition_table::{get_board_hash, BoardHash},
     PlayerColor,
 };
@@ -478,61 +478,79 @@ static RELATIVE_ADVANCEMENT: LazyLock<[f64; Board::TILES]> = LazyLock::new(|| {
     })
 });
 
+/// Probability that the enemy can eat the piece at `pos` on its next turn, assuming it always does so when possible.
+fn probability_of_being_eaten(board: &Board, pos: u8, enemy: PlayerColor, enemy_pieces: &PieceVec) -> f64 {
+    const ONE_ROLL: f64 = 1.0 / 6.0;
+    // A 6 followed by another roll
+    const TWO_ROLLS: f64 = 1.0 / 36.0;
+
+    let mut survival = 1.0;
+
+    for enemy_i in enemy_pieces
+        .iter()
+        .copied()
+        .filter_map(PiecePosition::as_board_index)
+    {
+        let distance = board.clockwise_distance(enemy_i, pos);
+
+        // Moving past the goal entrance enters the goal, so pieces beyond it can't be reached
+        if distance > board.distance_to_goal_entrance(enemy, enemy_i) {
+            continue;
+        }
+
+        match distance {
+            1..=6 => survival *= 1.0 - ONE_ROLL,
+            7..=12 => survival *= 1.0 - TWO_ROLLS,
+            _ => {}
+        }
+    }
+
+    // A piece entering the board with a 6 eats whatever is in its start slot, and can move again
+    if board.home_bases[enemy as usize].pieces_waiting > 0 {
+        match board.clockwise_distance(Board::get_start(enemy), pos) {
+            0 => survival *= 1.0 - ONE_ROLL,
+            1..=6 => survival *= 1.0 - TWO_ROLLS,
+            _ => {}
+        }
+    }
+
+    1.0 - survival
+}
+
 fn heuristic_evaluate_side(board: &Board, player: PlayerColor, enemy: PlayerColor) -> f64 {
     let (own_pieces, enemy_pieces) = board.get_pieces(player, enemy);
 
     let my_home = Board::get_start(player);
-    let enemy_home = Board::get_start(enemy);
     let my_pieces_waiting = board.home_bases[player as usize].pieces_waiting;
-    let enemy_pieces_waiting = board.home_bases[enemy as usize].pieces_waiting;
 
     const BASE_PIECE_SCORE: f64 = 550.0;
-    const ENEMY_HOME_PENALTY: f64 = 100.0;
     const OWN_HOME_PENALTY: f64 = 100.0;
     const ADVANCE_PIECE_MULTIPLIER: f64 = 200.0;
-    const AT_EATING_DISTANCE_BONUS: f64 = 100.0;
     const BASE_PIECE_IN_GOAL_SCORE: f64 = 1000.0;
     const ADVANCE_PIECE_IN_GOAL_MULTIPLIER: f64 = 10.0;
     const CAN_ENTER_GOAL_BONUS: f64 = 20.0;
+    // Overweighting the risk a bit works better than the plain expected loss
+    const THREAT_WEIGHT: f64 = 1.5;
 
     let mut score = 0.0;
 
     for piece in own_pieces {
         match piece {
             PiecePosition::Board(i) => {
-                score += BASE_PIECE_SCORE;
-
                 let distance_to_goal = board.distance_to_goal_entrance(player, *i);
 
                 // Encourage moving pieces that are already close to the goal further
-                score += RELATIVE_ADVANCEMENT[distance_to_goal as usize] * ADVANCE_PIECE_MULTIPLIER;
+                let piece_value = BASE_PIECE_SCORE
+                    + RELATIVE_ADVANCEMENT[distance_to_goal as usize] * ADVANCE_PIECE_MULTIPLIER;
 
-                // Penalize for being in the enemy home, because it's risky (unless there are no pieces waiting)
-                if *i == enemy_home && enemy_pieces_waiting > 0 {
-                    score -= ENEMY_HOME_PENALTY;
-                }
+                // Expected loss if the enemy eats the piece on its next turn
+                let risk = probability_of_being_eaten(board, *i, enemy, enemy_pieces);
+                score += piece_value * (1.0 - THREAT_WEIGHT * risk);
 
                 // Give a small penalty for being in your own home (if there are still pieces waiting)
                 // because it blocks mobilizing other pieces
                 if *i == my_home && my_pieces_waiting > 0 {
                     score -= OWN_HOME_PENALTY;
-                }
-
-                for enemy_i in enemy_pieces
-                    .iter()
-                    .copied()
-                    .filter_map(PiecePosition::as_board_index)
-                {
-                    let distance_to_enemy = board.clockwise_distance(*i, enemy_i);
-
-                    // Small bonus for being within eating distance.
-                    // Moving past the goal entrance enters the goal, so enemies beyond it can't be reached.
-                    if distance_to_enemy >= 1
-                        && distance_to_enemy <= 6
-                        && distance_to_enemy <= distance_to_goal
-                    {
-                        score += AT_EATING_DISTANCE_BONUS;
-                    }
                 }
 
                 // If the piece can enter a goal slot with a roll of 1-6, give a bonus for each slot.
@@ -884,25 +902,40 @@ mod tests {
     }
 
     #[test]
-    fn eating_distance_bonus_within_reach() {
-        let near = board_with_pieces(5, 8);
-        let far = board_with_pieces(5, 20);
+    fn piece_within_enemy_reach_is_at_risk() {
+        let at_risk = board_with_pieces(8, 5);
+        let safe = board_with_pieces(8, 20);
 
         assert!(
-            heuristic_evaluate_side(&near, PlayerColor::Red, PlayerColor::Yellow)
-                > heuristic_evaluate_side(&far, PlayerColor::Red, PlayerColor::Yellow)
+            heuristic_evaluate_side(&at_risk, PlayerColor::Red, PlayerColor::Yellow)
+                < heuristic_evaluate_side(&safe, PlayerColor::Red, PlayerColor::Yellow)
         );
     }
 
     #[test]
-    fn no_eating_distance_bonus_past_goal_entrance() {
-        // Red's goal entrance is tile 27, so moving 4 tiles from 25 enters the goal instead of tile 1
-        let past_goal = board_with_pieces(25, 1);
-        let far = board_with_pieces(25, 20);
+    fn no_risk_from_enemy_past_its_goal_entrance() {
+        // Yellow's goal entrance is tile 13, so moving 3 tiles from 12 enters the goal instead of tile 15
+        let past_goal = board_with_pieces(15, 12);
+        let far = board_with_pieces(15, 2);
 
         assert_eq!(
             heuristic_evaluate_side(&past_goal, PlayerColor::Red, PlayerColor::Yellow),
             heuristic_evaluate_side(&far, PlayerColor::Red, PlayerColor::Yellow)
         );
+    }
+
+    #[test]
+    fn probability_of_being_eaten() {
+        let one_roll = board_with_pieces(8, 5);
+        let two_rolls = board_with_pieces(8, 25);
+        let (_, yellow) = one_roll.get_pieces(PlayerColor::Red, PlayerColor::Yellow);
+        let (_, yellow_far) = two_rolls.get_pieces(PlayerColor::Red, PlayerColor::Yellow);
+
+        let p_one = super::probability_of_being_eaten(&one_roll, 8, PlayerColor::Yellow, yellow);
+        let p_two = super::probability_of_being_eaten(&two_rolls, 8, PlayerColor::Yellow, yellow_far);
+
+        // Yellow also has 3 pieces waiting, and tile 8 is not within reach of its start (14)
+        assert!((p_one - 1.0 / 6.0).abs() < 1e-12);
+        assert!((p_two - 1.0 / 36.0).abs() < 1e-12);
     }
 }
