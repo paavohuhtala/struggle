@@ -15,21 +15,22 @@ Work is split into workstreams below, roughly in the intended order. Each experi
 - `examples/search_bench.rs`: deterministic tournament with paired, seat-swapped games (same dice, seats swapped). ~3 minutes for the full suite; pass a multiplier (e.g. `0.25`) for quick runs.
 - `examples/search_perf.rs`: single-threaded search throughput on fixed positions, with checksums of move scores and best moves to verify that optimizations don't change results.
 - Expectiminimax is correct (dice weighting fixed, unsound alpha-beta removed), ~3x faster than before, and caches internal nodes within a decision.
-- `default_heuristic` models threats as the probability of being eaten on the enemy's next turn. Its constants are a `HeuristicParams` struct, tuned with SPSA (section 1).
+- `default_heuristic` (used by `expectiminimax`) is `learned_heuristic`.
+- `handcrafted_heuristic` (`handcrafted_expectiminimax`) models threats as the probability of being eaten on the enemy's next turn. Its constants are a `HeuristicParams` struct, tuned with SPSA (section 1).
 - `examples/tune.rs`: sensitivity scan, SPSA and validation of the heuristic constants.
-- `learned_heuristic` (`tables.rs`): linear piece-square and threat tables fitted to rollout values. It beats `default_heuristic` head-to-head at depths 0–2 and is ~10% faster per evaluation. `search_perf ... learned` benchmarks it.
+- `learned_heuristic` (`tables.rs`): linear piece-square and threat tables fitted to rollout values. It beats the handcrafted heuristic head-to-head at depths 0–2 and is slightly faster per evaluation. `search_perf ... handcrafted` benchmarks the handcrafted one.
 
 Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 
 | Player | vs Random | Evaluations / turn |
 | --- | --- | --- |
-| Expectiminimax(0) | 71.8% (71.2% before tuning and the mobility term) | 1 |
-| Expectiminimax(1) | 72.3% (71.8%) | 10 |
-| Expectiminimax(2) | 73.1% (72.6%) | 100 |
-| Expectiminimax(3) | 73.1% (±0.5) | 1000 |
-| LearnedExpectiminimax(0) | 71.6% | 1 |
-| LearnedExpectiminimax(1) | 72.3% | 9 |
-| LearnedExpectiminimax(2) | 73.2% | 96 |
+| Expectiminimax(0) (learned) | 71.6% | 1 |
+| Expectiminimax(1) | 72.3% | 9 |
+| Expectiminimax(2) | 73.2% | 96 |
+| Expectiminimax(3) | 73.1% (±0.5) | 930 |
+| HandcraftedExpectiminimax(0) | 71.8% (71.2% before tuning and the mobility term) | 1 |
+| HandcraftedExpectiminimax(1) | 72.3% (71.8%) | 10 |
+| HandcraftedExpectiminimax(2) | 73.1% (72.6%) | 100 |
 | ExpectiminimaxBasic(2) | 64.1% | 57 |
 | ScoreMove | ~64% (blog draft, not re-measured) | – |
 

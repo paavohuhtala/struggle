@@ -18,7 +18,7 @@ fn run<A: StrugglePlayer, B: StrugglePlayer>(a: A, b: B, games: u32) {
     let elapsed = start.elapsed();
 
     println!(
-        "{:<26} {:<18} {:>8} {:>7.2}% ±{:<5.2} {:>7.1} {:>10.1} {:>11.1}% {:>7.1}s",
+        "{:<29} {:<29} {:>8} {:>7.2}% ±{:<5.2} {:>7.1} {:>10.1} {:>11.1}% {:>7.1}s",
         a.name(),
         b.name(),
         result.games,
@@ -39,7 +39,7 @@ pub fn main() {
     let g = |n: u32| (n as f64 * multiplier) as u32;
 
     println!(
-        "{:<26} {:<18} {:>8} {:>8} {:>6} {:>7} {:>10} {:>12} {:>8}",
+        "{:<29} {:<29} {:>8} {:>8} {:>6} {:>7} {:>10} {:>12} {:>8}",
         "Player A", "Player B", "games", "A wins", "95% CI", "turns", "evals/turn", "split pairs", "time"
     );
 
