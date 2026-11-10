@@ -254,6 +254,25 @@ Collaborative tables (`collaborate fit`): the table features of A's and B's piec
 
 So the dedicated heuristic closes most of the gap (77% → 91.5% at depth 0, vs 94.4% perfect), and both roles are now ~1.3 points from perfect. Further rounds of policy iteration don't help, and depth 1 is worse than depth 0 (the fit only sees depth-0 positions).
 
+### GPU solve (`examples/solve_gpu.rs`, RTX 4080 Super, wgpu / Vulkan)
+
+A port of the zero-sum solve to a compute shader: same index, update and sweep order, with values in VRAM (5 buffers of up to 1 GB, because a binding is limited to 2 GB) and one dispatch per progress level. States are ordered on the CPU and uploaded per layer pair. Logs in `solved/gpu-*.log`.
+
+| | CPU (16 threads) | GPU, per level | GPU, one dispatch per layer |
+| --- | --- | --- | --- |
+| Full solve | 1221 s | **49 s** | 54 s |
+| of which sweeps | ~1210 s | 37.7 s | 43.1 s |
+| State evaluations / s | 29M | 722M | 1080M |
+| Sweeps per state | 32.6 | 24.7 | 42.4 |
+| 4/4 layer | 628 s, 53 sweeps | 10.9 s, 27 sweeps | 18.8 s, 50 sweeps |
+| Largest difference from the CPU values | – | 1.6e-6 | 4.1e-6 |
+
+- ~1.0–1.3 ns per state evaluation on large layers, against 22–37 ns on the CPU, i.e. ~25× for the whole solve. The rest of the GPU run is ordering on the CPU (8 s) and upload (3 s).
+- Progress-level ordering still pays off on the GPU: 1.7× fewer sweeps for ~1.3× the time per evaluation. Small layers are dominated by dispatch overhead (~25 µs per dispatch, ~20 ns per state for 288k-state pairs), where the CPU is as fast.
+- f32 accumulation (no f64 in WGSL) converges at the 1e-6 tolerance.
+- The symmetric layer pairs need about half the sweeps of the CPU run in level order (27 vs 53 for 4/4, 28 vs 53 for 1000/1000), while the others match exactly. Not explained yet; within a level the GPU updates all states at once, while the CPU threads each run through a block in order. Worth checking whether the CPU solver can get the same.
+- VRAM: 4.4 GB of values plus up to 2.6 GB of ordered states. The collaborative solve (8.8 GB of values) would also fit.
+
 ### What perfect play prefers (`examples/strategy.rs`, log in `solved/strategy.log`)
 
 On ~1M decisions with a choice from 20k games of perfect play per objective. For each property of a move: how often the best move has it when some options do and some don't, and the value of the best option with it minus the best without. Properties overlap (e.g. a capture is usually also the leading or rearmost piece), so these are tendencies, not causal effects.

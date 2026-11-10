@@ -43,3 +43,8 @@ rustc-hash = "2.1.0"
 [profile.release]
 debug = 1
 #lto = true
+
+[dev-dependencies]
+wgpu = "24"
+pollster = "0.4"
+bytemuck = "1"
