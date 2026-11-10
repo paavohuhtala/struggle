@@ -17,6 +17,10 @@ use struggle_core::games::struggle::{
 };
 
 
+#[path = "common/ridge.rs"]
+mod ridge;
+use ridge::{center, fit, r_squared, Rows};
+
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -149,88 +153,6 @@ fn move_values(id: u64, d: &Decision, rollouts: u32, weights: Option<Weights>) -
         .collect()
 }
 
-/// Rows of sibling-centered features and values for one decision.
-struct Rows {
-    x: Vec<Vec<f64>>,
-    y: Vec<f64>,
-}
-
-fn center(values: &[(f64, Board)], d: &Decision, extract: impl Fn(&Board) -> Vec<f64>) -> Rows {
-    let features = values.iter().map(|(_, b)| extract(b)).collect::<Vec<_>>();
-    let m = values.len() as f64;
-    let k = features[0].len();
-    let mean_y = values.iter().map(|(v, _)| v).sum::<f64>() / m;
-    let mean_x = (0..k).map(|c| features.iter().map(|f| f[c]).sum::<f64>() / m).collect::<Vec<_>>();
-    let _ = d;
-    Rows {
-        x: features
-            .iter()
-            .map(|f| f.iter().zip(&mean_x).map(|(a, b)| a - b).collect())
-            .collect(),
-        y: values.iter().map(|(v, _)| v - mean_y).collect(),
-    }
-}
-
-/// Ridge regression without intercept on the rows. `lambda` is relative to the mean diagonal.
-fn fit(rows: &[&Rows], lambda: f64) -> Vec<f64> {
-    let k = rows[0].x[0].len();
-    let mut a = vec![0.0; k * k];
-    let mut b = vec![0.0; k];
-    for r in rows {
-        for (xi, yi) in r.x.iter().zip(&r.y) {
-            let nonzero = (0..k).filter(|&c| xi[c] != 0.0).collect::<Vec<_>>();
-            for &i in &nonzero {
-                b[i] += xi[i] * yi;
-                for &j in &nonzero {
-                    a[i * k + j] += xi[i] * xi[j];
-                }
-            }
-        }
-    }
-    let mean_diag = (0..k).map(|i| a[i * k + i]).sum::<f64>() / k as f64;
-    for i in 0..k {
-        a[i * k + i] += lambda * mean_diag + 1e-12;
-    }
-    solve(a, b, k)
-}
-
-fn r_squared(rows: &[&Rows], w: &[f64]) -> f64 {
-    let (mut total, mut residual) = (0.0, 0.0);
-    for r in rows {
-        for (xi, yi) in r.x.iter().zip(&r.y) {
-            let p: f64 = xi.iter().zip(w).map(|(a, b)| a * b).sum();
-            total += yi * yi;
-            residual += (yi - p).powi(2);
-        }
-    }
-    1.0 - residual / total
-}
-
-fn solve(mut a: Vec<f64>, mut b: Vec<f64>, k: usize) -> Vec<f64> {
-    for col in 0..k {
-        let pivot = (col..k)
-            .max_by(|&i, &j| a[i * k + col].abs().total_cmp(&a[j * k + col].abs()))
-            .unwrap();
-        for c in 0..k {
-            a.swap(col * k + c, pivot * k + c);
-        }
-        b.swap(col, pivot);
-        for row in col + 1..k {
-            let factor = a[row * k + col] / a[col * k + col];
-            for c in col..k {
-                a[row * k + c] -= factor * a[col * k + c];
-            }
-            b[row] -= factor * b[col];
-        }
-    }
-    let mut x = vec![0.0; k];
-    for row in (0..k).rev() {
-        let sum: f64 = (row + 1..k).map(|c| a[row * k + c] * x[c]).sum();
-        x[row] = (b[row] - sum) / a[row * k + row];
-    }
-    x
-}
-
 fn play(weights: Weights, depth: u8, pairs: u32, seeds: u32) {
     let candidate = GameTreePlayer::new(heuristic(Some(weights)), depth, "Tables");
     let baseline = GameTreePlayer::new(default_heuristic, depth, "Expectiminimax");
@@ -258,10 +180,10 @@ fn fit_command(out: &str, wanted: usize, rollouts: u32, policy: Option<Weights>,
         .enumerate()
         .map(|(id, d)| {
             let values = move_values(seed ^ id as u64, d, rollouts, policy);
-            let tables = center(&values, d, |b| table_features(b, d.current, d.other).to_vec());
-            let default = center(&values, d, |b| vec![default_heuristic(b, d.current, d.other) / 1000.0]);
+            let tables = center(&values, |b| table_features(b, d.current, d.other).to_vec());
+            let default = center(&values, |b| vec![default_heuristic(b, d.current, d.other) / 1000.0]);
             // Only decisions where the enemy moves next, so that "own" and "enemy" mean the same thing
-            let split = (d.dice != 6).then(|| center(&values, d, |b| table_features_split(b, d.current, d.other)));
+            let split = (d.dice != 6).then(|| center(&values, |b| table_features_split(b, d.current, d.other)));
             (tables, default, split)
         })
         .collect::<Vec<_>>();

@@ -19,6 +19,7 @@ Work is split into workstreams below, roughly in the intended order. Each experi
 - `handcrafted_heuristic` (`handcrafted_expectiminimax`) models threats as the probability of being eaten on the enemy's next turn. Its constants are a `HeuristicParams` struct, tuned with SPSA (section 1).
 - `examples/tune.rs`: sensitivity scan, SPSA and validation of the heuristic constants.
 - `learned_heuristic` (`tables.rs`): linear piece-square and threat tables fitted to rollout values. It beats the handcrafted heuristic head-to-head at depths 0–2 and is slightly faster per evaluation. `search_perf ... handcrafted` benchmarks the handcrafted one.
+- `solver.rs`: exact solution of the 2-player game, zero-sum and collaborative (section 3), with `PerfectPlayer`.
 
 Win rates vs `RandomPlayer` (2-player, ±0.1–0.3 points):
 
@@ -157,24 +158,121 @@ All of these share the same state space and only differ in the update rule:
 | Both maximize A's win probability | MDP | Collaboration limit (5) |
 | Minimize / maximize expected game length | Stochastic shortest path | Length limits (2) |
 
+### Rules that matter for the solver
+
+- 28 board tiles; Red starts at 0, Yellow at 14, so the seats are symmetric under a 14-tile rotation. Both players' pieces can be on any tile.
+- A 6 is needed to enter a piece, and a 6 always gives another roll, even with no legal move. There's no limit on repeated 6s.
+- Classic ruleset: entering the goal needs an exact roll (newer editions of Trouble drop this), and goal pieces move forward by exact rolls and may pass each other.
+- Goal pieces can't be eaten. Landing on an enemy piece sends it home. Own pieces block.
+- Most rolls have a single legal move, so a state has ~6–10 successors in total (estimate, to be measured).
+
 ### State space
 
-- A state is: both players' piece configurations (home count, board tiles, goal slots) plus the player to move. The dice roll is part of the transition, not the state.
-- Pieces of the same player are indistinguishable. A naive per-player count is ~41k configurations (choose up to 4 of 32 positions), ~1.7e9 joint states with board conflicts and the side to move removed by rotating the board.
-- **Rotate the board so that the player to move is always the same color.** The two seats are symmetric (Red vs Yellow, starts 14 apart), which halves the state space and removes the side-to-move bit.
-- Values can be stored compactly (e.g. u16 fixed-point probability), and only for canonical states.
+- A state is (mover's pieces, opponent's pieces) with the mover to roll. Each side has a goal config (4 slots, 16 subsets), a set of occupied board tiles, and the rest at home. Pieces are indistinguishable, and the board is rotated so that the mover is always Red, which removes the side-to-move bit.
+- **Exact count: 1,099,331,955 non-terminal states** (1.10e9), in 225 non-terminal layers, one per pair of goal configs. The earlier estimate of 1.7e9 assumed 32 positions.
+- Layer size depends only on the number of non-goal pieces (n_mover, n_other):
 
-### Pruning and structure
+  | n_mover \ n_other | 4 | 3 | 2 | 1 |
+  | --- | --- | --- | --- | --- |
+  | 4 | 322.6M | 57.4M | 7.4M | 0.6M |
+  | 3 | 57.4M | 9.8M | 1.2M | 96k |
+  | 2 | 7.4M | 1.2M | 144k | 11k |
 
-- **Pieces in the goal can never be eaten.** The number of goal pieces of each player never decreases, and goal pieces only move forward. So the state space decomposes into layers by the two goal configurations, which can be solved from the most advanced layers backwards. Within a layer, captures create cycles, so the layer needs iteration (value iteration or policy iteration), but other layers are only read. This keeps memory to roughly one layer plus the layers it transitions into.
-- Check which states are actually reachable (e.g. via a BFS from the start state) and whether unreachable states are a significant fraction.
-- Exact state count per layer before committing to an encoding.
+  The 4/4 layer plus the eight 4/3 and 3/4 layers hold 781M states (71%). Every other layer has under 10M states, i.e. fits in the 96 MB L3 cache as f32.
+- Index: layer offset + offset for (b_mover, b_other) board counts + combinatorial rank of the mover's tile set among 28 + rank of the opponent's set among the remaining 28 − b_mover tiles. That's a perfect hash with no gaps, and ranking takes a few lookups in small tables. Successor states after a non-6 roll swap the roles, i.e. rotate by 14 and re-rank.
+- Reachability: everything is probably reachable. Check with a BFS on a sample, but don't rely on pruning.
 
-### Validation
+### Algorithm
 
-- Compare solver values for sample positions with Monte Carlo rollouts under the solver's own policy.
-- Compare against expectiminimax: move agreement rate and win rate of the heuristic player vs the perfect player, as a function of search depth. This directly measures "competent vs perfect".
-- The solved values also make an oracle for tuning heuristics (e.g. fit the heuristic to the true values), which is less noisy than tournaments.
+- Value V(s) = mover's win probability. For roll r: max over legal moves m of V(s') if r = 6 (same mover), else 1 − V(swap(s')). A 6 with no legal move is a self-loop: V(s) = V(s)/6 + rest, so V(s) = rest · 6/5.
+- **Layers in topological order.** Goal configs never regress, so solve the layers from the most advanced goal configs backwards. Successors in other layers are final and read-only.
+- **Within a layer, Gauss–Seidel in progress order.** Every non-capturing move increases total progress (both players' pips, with home pieces below the start square). The only edges to lower progress are captures, plus skips, which keep progress the same. So process states in descending total progress, with each progress level in parallel (no dependencies within a level except swap pairs). Only captures use stale values, so the number of sweeps is set by capture chains, not game length.
+- Iterate each layer until max |ΔV| < 1e-7. Converge from below (V = 0) and from above (V = 1) on a few layers to check that the fixed point is unique: both players could in principle stall forever, which would make the value ill-defined.
+- Values in f32 during the solve; the policy doesn't need to be stored, since it's an argmax over successors on demand.
+
+### Results (2026-10-30, Ryzen 9800X3D, 16 threads)
+
+Implemented in `src/games/struggle/solver.rs`; `examples/solve.rs` runs a solve, `examples/perfect.rs` and `examples/collaborate.rs` use the saved values. The values are in `solved/` (gitignored).
+
+- **Zero-sum solve: 20.4 minutes.** 1,099,331,955 states, 32.6 sweeps per state on average, at most 56 per layer pair (53 for the 4/4 layer, 628 s). ~22 ns per state evaluation for layers that fit in L3, ~37 ns for the large ones (memory bound). All layer pairs converged to max |ΔV| < 1e-6; with contraction rates up to ~0.85 that's an error of up to ~5e-6.
+- **Collaboration solve: 42 minutes.** Twice the values (one per mover role), 33.3 sweeps on average.
+- **Memory / disk:** 4.4 GB f32 for zero-sum, 8.8 GB for collaboration, both raw on disk; loading takes ~1–3 s. Compression not measured. The GPU wasn't needed.
+- **Tolerance:** f32 values oscillate by an ulp near 1, so 1e-7 never converges; the update accumulates in f64 and stops at 1e-6.
+- **Uniqueness:** solving from 0 and from 1 agrees to within the tolerance (4.5e-6 for zero-sum on the ≥ 1 goal piece subset, 224M states; 4.7e-6 for collaboration on the ≥ 2 subset), so stalling doesn't create other fixed points there. Not checked on the full state space.
+- **Validation:** simulated games with the collaborative policy reproduce its exact values (below).
+- **Tests:** dense ranking, successors equal to `Board::get_moves` on 200k random states, and both objectives equal to a `Board`-based reference solver on the ≥ 3 goal pieces subset.
+
+**Perfect play.** The first player wins **50.74%** under perfect play.
+
+Decisions with a choice, from 20k games of perfect self-play (48 per game). "Lost" is the perfect player's win probability minus the value of the chosen move:
+
+| Player | Same as perfect | Lost per choice | Perfect's win rate vs it |
+| --- | --- | --- | --- |
+| Random | 43.1% | 0.0153 | 74.07% ±0.07 |
+| ScoreMove | 57.4% | 0.0059 | 63.15% ±0.08 |
+| HandcraftedExpectiminimax(0) | 76.6% | 0.0016 | – |
+| HandcraftedExpectiminimax(2) | 84.3% | 0.0006 | 51.51% ±0.17 |
+| Expectiminimax(0) | 76.9% | 0.0014 | 53.44% ±0.08 |
+| Expectiminimax(1) | 79.3% | 0.0010 | 52.53% ±0.08 |
+| Expectiminimax(2) | 85.0% | 0.0006 | 51.35% ±0.16 |
+| Expectiminimax(3) | 86.2% | 0.0005 | 51.17% ±0.52 |
+
+Perfect play only reaches 74.1% vs Random, against 73.2% for Expectiminimax(2).
+
+**Collaboration** (both players maximize A's win probability): A wins **94.58%** if A starts and **94.18%** if B starts. 1M simulated games per seat agree (94.57% ±0.04, 94.22% ±0.05). Those games last 105 turns on average (median 102, 99th percentile 170) with ~4 captures per game, i.e. A sends B's pieces home; B can't avoid winning sometimes because moves are forced.
+
+Heuristic collaboration (`examples/collaborate.rs`): both players run expectimax on A's heuristic score, maximizing at every node. Paired with the perfect partner, it shows whose play matters:
+
+| A | B | A wins |
+| --- | --- | --- |
+| Perfect | Perfect | 94.39% ±0.05 |
+| Learned(2) | Learned(2) | 80.60% ±0.39 |
+| Learned(1) | Learned(1) | 78.50% ±0.18 |
+| Learned(0) | Learned(0) | 77.35% ±0.08 |
+| Handcrafted(2) | Handcrafted(2) | 79.61% ±0.39 |
+| Handcrafted(0) | Handcrafted(0) | 77.27% ±0.08 |
+| Learned(2) | Perfect | 92.83% ±0.25 |
+| Learned(0) | Perfect | 92.15% ±0.05 |
+| Perfect | Learned(2) | 81.81% ±0.38 |
+| Perfect | Learned(0) | 80.39% ±0.08 |
+| Random | Perfect | 78.58% ±0.08 |
+| Perfect | Random | 72.39% ±0.09 |
+| Random | Random | 50.06% ±0.10 |
+
+The heuristics are good at A's role (within ~2 points of perfect) but poor at B's: a perfect helper B is worth more than a perfect A (78.6% vs 72.4% with a random partner). The zero-sum heuristics have no notion of losing well, e.g. keeping B's pieces at home or parking them where A can eat them, so B's role would need its own features.
+
+Collaborative tables (`collaborate fit`): the table features of A's and B's pieces with separate weights, plus a separate set for each next mover, fitted to the exact collaborative values of sibling moves. Held-out R² of sibling differences is 0.59, against 0.13 for the zero-sum heuristic. Decisions come from depth-0 collaborative play with the previous round's heuristic (round 1: the learned zero-sum heuristic). Weights are in `solved/collab*.txt`.
+
+| A | B | A wins |
+| --- | --- | --- |
+| Collab1(0) | Collab1(0) | 91.48% ±0.08 |
+| Collab1(1) | Collab1(1) | 89.65% ±0.19 |
+| Collab1(2) | Collab1(2) | 92.51% ±0.52 |
+| Perfect | Collab1(0) | 92.99% ±0.07 |
+| Collab1(0) | Perfect | 93.19% ±0.07 |
+| Collab2(0) / Collab3(0) | same | 91.14% / 91.36% |
+
+So the dedicated heuristic closes most of the gap (77% → 91.5% at depth 0, vs 94.4% perfect), and both roles are now ~1.3 points from perfect. Further rounds of policy iteration don't help, and depth 1 is worse than depth 0 (the fit only sees depth-0 positions).
+
+### What perfect play prefers (`examples/strategy.rs`, log in `solved/strategy.log`)
+
+On ~1M decisions with a choice from 20k games of perfect play per objective. For each property of a move: how often the best move has it when some options do and some don't, and the value of the best option with it minus the best without. Properties overlap (e.g. a capture is usually also the leading or rearmost piece), so these are tendencies, not causal effects.
+
+Zero-sum:
+- Capture: best 97% of the time, worth +8.6 points on average; +5.8 for victims 0–6 steps from their start, +11.9 for victims 21–27 steps out. Entering a new piece with a 6: best 94%, +5.8.
+- Moving into the goal is best only 57% of the time when possible (heuristics: 64%), moving inside the goal 34% (heuristics: 40–42%), and the deepest available slot 41%. Goal moves are safe moves that can be saved for later.
+- Safety: the least exposed option is best 69% of the time (+0.9); landing within an enemy's reach is best only 21% (−1.6).
+- Clearing your own start while pieces are waiting is best 63% (heuristics: 48–58%), and moving the rearmost piece 43% (heuristics: 36%). Landing 1–6 behind an enemy is best 61% (Expectiminimax(0): 50%).
+- Pieces in goal, from the mover's view: 51% at 0–0, 62% at 1–0, 75% at 2–0, 83% at 3–0; each goal piece is worth ~10–13 points.
+
+Collaboration, helper B: almost never captures A (0.7%, −4.1 points) or enters its own goal (3.9%, −3.2), but enters new pieces 98% of the time, rarely picks the safest move (21%) and lands within A's reach 66% of the time.
+Collaboration, A: enters 99%, but captures B only when the victim has come far: 18% for victims 0–6 steps from their start, 91% for 21–27.
+
+### Next steps
+
+- Best response to Random (MDP; the opponent's move is averaged instead of maximized) for question 3.
+- Expected game length under min/max objectives for question 2.
+- Fit the heuristic tables to the exact values instead of rollouts.
 
 ## 4. Cleanup and loose ends
 
@@ -190,6 +288,6 @@ All of these share the same state space and only differ in the update rule:
 | --- | --- |
 | How much skill is involved? | Some: the best player wins ~73% vs Random, and in evenly matched games ~70% of outcomes are decided by the dice. |
 | Can you affect game length? | Yes, avoiding captures shortens games (RandomDiet); limits not measured yet. |
-| Random vs competent | ~72–73% win rate for expectiminimax vs Random. Best response to Random not measured yet. |
-| Competent vs perfect | Unknown, needs the solver. |
-| Collaboration limit | Unknown. |
+| Random vs competent | ~72–73% win rate for expectiminimax vs Random; perfect (zero-sum) play gets 74.1%. Best response to Random not solved yet. |
+| Competent vs perfect | Perfect play beats Expectiminimax(2) 51.35% ±0.16 and Expectiminimax(0) 53.4%; depth 2 picks the perfect move 85% of the time. The first player wins 50.74% under perfect play. |
+| Collaboration limit | 94.6% (A starts) / 94.2% (B starts). The zero-sum heuristics get 77–81% when collaborating, mostly because they play B's role badly; tables fitted to the collaborative values get 91.5% at depth 0. |

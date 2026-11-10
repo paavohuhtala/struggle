@@ -11,6 +11,7 @@ use self::{
 pub mod board;
 pub mod matches;
 pub mod players;
+pub mod solver;
 pub mod tables;
 pub mod transposition_table;
 

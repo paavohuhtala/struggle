@@ -985,8 +985,8 @@ mod tests {
         let safe = board_with_pieces(8, 20);
 
         assert!(
-            heuristic_evaluate_side(&at_risk, PlayerColor::Red, PlayerColor::Yellow)
-                < heuristic_evaluate_side(&safe, PlayerColor::Red, PlayerColor::Yellow)
+            heuristic_evaluate_side(&DEFAULT_PARAMS, &at_risk, PlayerColor::Red, PlayerColor::Yellow)
+                < heuristic_evaluate_side(&DEFAULT_PARAMS, &safe, PlayerColor::Red, PlayerColor::Yellow)
         );
     }
 
@@ -997,8 +997,8 @@ mod tests {
         let far = board_with_pieces(15, 2);
 
         assert_eq!(
-            heuristic_evaluate_side(&past_goal, PlayerColor::Red, PlayerColor::Yellow),
-            heuristic_evaluate_side(&far, PlayerColor::Red, PlayerColor::Yellow)
+            heuristic_evaluate_side(&DEFAULT_PARAMS, &past_goal, PlayerColor::Red, PlayerColor::Yellow),
+            heuristic_evaluate_side(&DEFAULT_PARAMS, &far, PlayerColor::Red, PlayerColor::Yellow)
         );
     }
 
