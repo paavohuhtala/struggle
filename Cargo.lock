@@ -1616,6 +1616,7 @@ dependencies = [
  "csv",
  "indicatif",
  "itertools",
+ "libloading",
  "macroquad",
  "mimalloc",
  "ordered-float",

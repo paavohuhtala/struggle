@@ -1,0 +1,5 @@
+[build]
+target = "nvptx64-nvidia-cuda"
+
+[target.nvptx64-nvidia-cuda]
+rustflags = ["-Zunstable-options", "-Clinker-flavor=llbc", "-Ctarget-cpu=sm_89"]

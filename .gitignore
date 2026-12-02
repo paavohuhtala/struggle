@@ -5,3 +5,4 @@ results.csv
 out
 /perf
 /solved
+/cuda-kernel/target

@@ -48,3 +48,4 @@ debug = 1
 wgpu = "24"
 pollster = "0.4"
 bytemuck = "1"
+libloading = "0.8"
